@@ -1,3 +1,6 @@
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ExcelUtil.java
+    
 package com.framework.utils;
 
 import org.apache.poi.ss.usermodel.Cell;
@@ -185,5 +188,185 @@ public final class ExcelUtil {
         }
         String text = formatter.formatCellValue(cell, evaluator);
         return text == null ? "" : text.replaceAll("\\s+", " ").trim();
+    }
+}
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+DriverFactory.java
+    package com.framework.driver;
+
+import com.framework.config.ConfigReader;
+import io.appium.java_client.windows.WindowsDriver;
+import io.appium.java_client.windows.WindowsElement;
+import io.github.bonigarcia.wdm.WebDriverManager;
+import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebDriverException;
+import org.openqa.selenium.chrome.ChromeDriver;
+import org.openqa.selenium.chrome.ChromeOptions;
+import org.openqa.selenium.remote.DesiredCapabilities;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URL;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/**
+ * Single place that creates, stores and quits drivers.
+ * ThreadLocal keeps it safe for parallel execution later.
+ */
+public final class DriverFactory {
+
+    private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();
+    private static final ThreadLocal<Process> APP_PROCESS = new ThreadLocal<>();
+
+    private DriverFactory() {
+    }
+
+    public static WebDriver initDriver(DriverType type) {
+        WebDriver driver;
+        switch (type) {
+            case WEB:
+                driver = createChromeDriver();
+                break;
+            case DESKTOP:
+                driver = createWindowsDriver();
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported driver type: " + type);
+        }
+        DRIVER.set(driver);
+        return driver;
+    }
+
+    /** Shared access point used by page objects and tests. */
+    public static WebDriver getDriver() {
+        WebDriver driver = DRIVER.get();
+        if (driver == null) {
+            throw new IllegalStateException("Driver not initialised. Call DriverFactory.initDriver() first.");
+        }
+        return driver;
+    }
+
+    public static void quitDriver() {
+        WebDriver driver = DRIVER.get();
+        if (driver != null) {
+            try {
+                driver.quit();
+            } finally {
+                DRIVER.remove();
+            }
+        }
+        // desktop app that we launched ourselves
+        Process process = APP_PROCESS.get();
+        if (process != null) {
+            process.destroy();
+            APP_PROCESS.remove();
+        }
+    }
+
+    // ---------------------------------------------------------------- web
+    private static WebDriver createChromeDriver() {
+        WebDriverManager.chromedriver().setup();
+
+        ChromeOptions options = new ChromeOptions();
+        options.addArguments("--remote-allow-origins=*");
+        options.addArguments("--start-maximized");
+        if (ConfigReader.getBoolean("web.headless")) {
+            options.addArguments("--headless=new", "--window-size=1920,1080");
+        }
+        return new ChromeDriver(options);
+    }
+
+    // ------------------------------------------------------------ desktop
+    /**
+     * Launches the app ourselves and attaches to its window, instead of letting WinAppDriver
+     * look for a window owned by the exact process it started. That lookup is what fails with
+     * "Failed to locate opened application window with appId ... and processId ...".
+     *
+     * Steps: 1) Root (desktop) session  2) note windows already open  3) start the exe
+     *        4) wait for the NEW window  5) open a session on that window (appTopLevelWindow)
+     */
+    private static WebDriver createWindowsDriver() {
+        String exePath = ConfigReader.get("desktop.app");
+        String titlePart = ConfigReader.get("desktop.window.title");
+        int timeoutSec = Integer.parseInt(ConfigReader.get("desktop.launch.timeout"));
+
+        WindowsDriver<WindowsElement> root = null;
+        try {
+            URL serverUrl = new URL(ConfigReader.get("desktop.server.url"));
+
+            DesiredCapabilities rootCaps = windowsCaps();
+            rootCaps.setCapability("app", "Root");
+            root = new WindowsDriver<WindowsElement>(serverUrl, rootCaps);
+
+            Set<String> alreadyOpen = findWindowHandles(root, titlePart);
+
+            File exe = new File(exePath);
+            Process process = new ProcessBuilder(exe.getAbsolutePath())
+                    .directory(exe.getParentFile())
+                    .start();
+            APP_PROCESS.set(process);
+
+            String handleHex = waitForNewWindowHandle(root, titlePart, alreadyOpen, timeoutSec);
+
+            DesiredCapabilities appCaps = windowsCaps();
+            appCaps.setCapability("appTopLevelWindow", handleHex);
+            return new WindowsDriver<WindowsElement>(serverUrl, appCaps);
+
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not launch desktop app: " + exePath, e);
+        } finally {
+            if (root != null) {
+                try {
+                    root.quit();
+                } catch (Exception ignored) {
+                    // desktop session no longer needed
+                }
+            }
+        }
+    }
+
+    private static DesiredCapabilities windowsCaps() {
+        DesiredCapabilities caps = new DesiredCapabilities();
+        caps.setCapability("platformName", "Windows");
+        caps.setCapability("deviceName", "WindowsPC");
+        return caps;
+    }
+
+    /** Native handles (decimal strings) of all top-level windows whose title contains titlePart. */
+    private static Set<String> findWindowHandles(WindowsDriver<WindowsElement> root, String titlePart) {
+        Set<String> handles = new LinkedHashSet<>();
+        try {
+            for (WindowsElement window : root.findElementsByXPath("//Window[contains(@Name,'" + titlePart + "')]")) {
+                String handle = window.getAttribute("NativeWindowHandle");
+                if (handle != null && !handle.isEmpty()) {
+                    handles.add(handle);
+                }
+            }
+        } catch (WebDriverException ignored) {
+            // window list can fail briefly while the app is starting; caller retries
+        }
+        return handles;
+    }
+
+    private static String waitForNewWindowHandle(WindowsDriver<WindowsElement> root, String titlePart,
+                                                 Set<String> alreadyOpen, int timeoutSec) {
+        long end = System.currentTimeMillis() + timeoutSec * 1000L;
+        while (System.currentTimeMillis() < end) {
+            for (String handle : findWindowHandles(root, titlePart)) {
+                if (!alreadyOpen.contains(handle)) {
+                    return Integer.toHexString(Integer.parseInt(handle));   // appTopLevelWindow needs hex
+                }
+            }
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        throw new IllegalStateException("No new window containing '" + titlePart
+                + "' appeared within " + timeoutSec + " seconds");
     }
 }
