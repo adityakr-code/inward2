@@ -1,3 +1,64 @@
+// ExcelUtil ReadLastRow
+public static Map<String, String> readLastRecord(String filePath, String sheetName) {
+    DataFormatter formatter = new DataFormatter();
+
+    try (InputStream in = new FileInputStream(filePath);
+         Workbook workbook = WorkbookFactory.create(in)) {
+
+        FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+        Sheet sheet = (sheetName == null || sheetName.isEmpty())
+                ? workbook.getSheetAt(0)
+                : workbook.getSheet(sheetName);
+        if (sheet == null) {
+            throw new IllegalArgumentException("Sheet '" + sheetName + "' not found in " + filePath);
+        }
+
+        int firstRow = sheet.getFirstRowNum();
+        Row headerRow = sheet.getRow(firstRow);
+        if (headerRow == null) {
+            return new LinkedHashMap<>();
+        }
+
+        List<String> headers = new ArrayList<>();
+        for (int c = 0; c < headerRow.getLastCellNum(); c++) {
+            headers.add(cellText(headerRow.getCell(c), formatter, evaluator));
+        }
+
+        // walk upwards from the bottom; the first row that has data is the last record
+        for (int r = sheet.getLastRowNum(); r > firstRow; r--) {
+            Map<String, String> record = rowToRecord(sheet.getRow(r), headers, formatter, evaluator);
+            if (record != null) {
+                return record;
+            }
+        }
+    } catch (IOException e) {
+        throw new IllegalStateException("Unable to read Excel file: " + filePath, e);
+    }
+    return new LinkedHashMap<>();   // header only / no data rows
+}
+
+/** Builds one record from a row, or returns null if the row is missing or completely blank. */
+private static Map<String, String> rowToRecord(Row row, List<String> headers,
+                                               DataFormatter formatter, FormulaEvaluator evaluator) {
+    if (row == null) {
+        return null;
+    }
+    Map<String, String> record = new LinkedHashMap<>();
+    boolean hasData = false;
+    for (int c = 0; c < headers.size(); c++) {
+        String header = headers.get(c);
+        if (header.isEmpty()) {
+            continue;
+        }
+        String value = cellText(row.getCell(c), formatter, evaluator);
+        if (!value.isEmpty()) {
+            hasData = true;
+        }
+        record.put(header, value);
+    }
+    return hasData ? record : null;
+}
+
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 ExcelUtil.java
     
