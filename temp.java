@@ -1,3 +1,179 @@
+==================================================================================================================================================================================================================
+    // Policy Comparator
+    package com.framework.utils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Compares one policy's data from Excel (originally fetched from the web page)
+ * with the data read from the desktop application.
+ *
+ * Only the fields present in the Excel row are compared (key column excluded).
+ * Field names in the app map must match the Excel column names (case-insensitive).
+ *
+ * Status per field: MATCH | MISMATCH | MISSING_IN_APP
+ */
+public final class PolicyComparator {
+
+    public static final String MATCH = "MATCH";
+    public static final String MISMATCH = "MISMATCH";
+    public static final String MISSING_IN_APP = "MISSING_IN_APP";
+
+    // money / number such as 1,250.00  $1250  \u20B91,250 (a plain "A1" is NOT treated as a number)
+    private static final Pattern NUMBER = Pattern.compile("^[$\u00A3\u20AC\u20B9]?\\s?-?\\d[\\d,]*(\\.\\d+)?$");
+
+    private PolicyComparator() {
+    }
+
+    /**
+     * @param excelData  row read from Excel (column name -> value)
+     * @param appData    details read from the desktop app (field name -> value); null/empty = policy not found
+     * @param keyColumn  column holding the policy reference, e.g. "PolicyReference" (not compared)
+     * @param ignoreCase true to ignore upper/lower case differences
+     */
+    public static Result compare(String policyRef, Map<String, String> excelData,
+                                 Map<String, String> appData, String keyColumn, boolean ignoreCase) {
+        Map<String, String> app = lowerCaseKeys(appData);
+        boolean policyNotFound = app.isEmpty();
+
+        List<FieldResult> fields = new ArrayList<>();
+        for (Map.Entry<String, String> entry : excelData.entrySet()) {
+            String field = entry.getKey();
+            if (field.equalsIgnoreCase(keyColumn)) {
+                continue;
+            }
+            String expected = entry.getValue() == null ? "" : entry.getValue();
+            String actual = app.get(field.toLowerCase());
+
+            String status;
+            if (actual == null) {
+                status = MISSING_IN_APP;
+                actual = policyNotFound ? "(policy not found in app)" : "(field not found in app)";
+            } else {
+                status = valuesEqual(expected, actual, ignoreCase) ? MATCH : MISMATCH;
+            }
+            fields.add(new FieldResult(field, expected, actual, status));
+        }
+        return new Result(policyRef, fields);
+    }
+
+    // ------------------------------------------------------------ comparison
+    static boolean valuesEqual(String expected, String actual, boolean ignoreCase) {
+        String e = normalise(expected);
+        String a = normalise(actual);
+        if (ignoreCase ? e.equalsIgnoreCase(a) : e.equals(a)) {
+            return true;
+        }
+        BigDecimal en = toNumber(e);
+        BigDecimal an = toNumber(a);
+        return en != null && an != null && en.compareTo(an) == 0;   // 1,250.00 equals 1250
+    }
+
+    private static String normalise(String value) {
+        return value == null ? "" : value.replaceAll("\\s+", " ").trim();
+    }
+
+    private static BigDecimal toNumber(String value) {
+        if (!NUMBER.matcher(value).matches()) {
+            return null;
+        }
+        return new BigDecimal(value.replaceAll("[$\u00A3\u20AC\u20B9,\\s]", ""));
+    }
+
+    private static Map<String, String> lowerCaseKeys(Map<String, String> source) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (source != null) {
+            for (Map.Entry<String, String> e : source.entrySet()) {
+                result.put(e.getKey().toLowerCase(), e.getValue());
+            }
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------- result
+    public static final class FieldResult {
+        public final String field;
+        public final String excelValue;
+        public final String appValue;
+        public final String status;
+
+        FieldResult(String field, String excelValue, String appValue, String status) {
+            this.field = field;
+            this.excelValue = excelValue;
+            this.appValue = appValue;
+            this.status = status;
+        }
+    }
+
+    public static final class Result {
+        private final String policyRef;
+        private final List<FieldResult> fields;
+
+        Result(String policyRef, List<FieldResult> fields) {
+            this.policyRef = policyRef;
+            this.fields = fields;
+        }
+
+        public String getPolicyRef() {
+            return policyRef;
+        }
+
+        public List<FieldResult> getFields() {
+            return fields;
+        }
+
+        public boolean isMatch() {
+            for (FieldResult f : fields) {
+                if (!MATCH.equals(f.status)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public List<FieldResult> getFailures() {
+            List<FieldResult> failures = new ArrayList<>();
+            for (FieldResult f : fields) {
+                if (!MATCH.equals(f.status)) {
+                    failures.add(f);
+                }
+            }
+            return failures;
+        }
+
+        public void print() {
+            System.out.println("==================================================");
+            System.out.println("Policy : " + policyRef + "   ->   " + (isMatch() ? "PASS" : "FAIL"));
+            for (FieldResult f : fields) {
+                System.out.println(String.format("  %-22s Excel: %-22s App: %-26s %s",
+                        f.field, f.excelValue, f.appValue, f.status));
+            }
+        }
+
+        /** Rows ready for ExcelUtil.writeRecords(...) to produce a comparison report sheet. */
+        public List<Map<String, String>> toRecords() {
+            List<Map<String, String>> records = new ArrayList<>();
+            for (FieldResult f : fields) {
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("PolicyReference", policyRef);
+                row.put("Field", f.field);
+                row.put("ExcelValue", f.excelValue);
+                row.put("AppValue", f.appValue);
+                row.put("Status", f.status);
+                records.add(row);
+            }
+            return records;
+        }
+    }
+}
+
+
+==================================================================================================================================================================================================================
 // ExcelUtil ReadLastRow
 public static Map<String, String> readLastRecord(String filePath, String sheetName) {
     DataFormatter formatter = new DataFormatter();
