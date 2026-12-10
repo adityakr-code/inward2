@@ -1,3 +1,28 @@
+// 1. Web page -> Excel (your web page object returns one Map per policy)
+List<Map<String, String>> webData = webPage.fetchPolicies();
+ExcelUtil.writeRecords(path, "WebData", webData);
+
+// 2. Excel -> desktop app -> compare
+List<Map<String, String>> rows = ExcelUtil.readRecords(path, "WebData");
+List<Map<String, String>> report = new ArrayList<>();
+SoftAssert soft = new SoftAssert();
+
+for (Map<String, String> row : rows) {
+    String ref = row.get("PolicyReference");
+
+    searchPage.searchPolicy(ref);                         // your desktop page object
+    Map<String, String> appData = policyPage.getPolicyDetails();   // field name -> value
+
+    PolicyComparator.Result result =
+            PolicyComparator.compare(ref, row, appData, "PolicyReference", true);
+    result.print();
+    report.addAll(result.toRecords());
+    soft.assertTrue(result.isMatch(), "Policy " + ref + " differences: " + result.getFailures().size());
+}
+
+ExcelUtil.writeRecords(path, "Comparison", report);       // report sheet with coloured Status column
+soft.assertAll();
+
 ==================================================================================================================================================================================================================
     // Policy Comparator
     package com.framework.utils;
