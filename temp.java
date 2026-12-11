@@ -1,3 +1,238 @@
+package com.workbench.utils;   // change to match your project
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Compares one policy's data from Excel (originally fetched from the web page)
+ * with the data read from the desktop application.
+ *
+ * Only the fields present in the Excel row are compared (key column excluded).
+ * Field names in the app map must match the Excel column names (case-insensitive).
+ *
+ * Two values are treated as equal when they are:
+ *   1) the same text (ignoring extra spaces, and optionally case), OR
+ *   2) the same NUMBER   - ignores commas, currency symbols, a % sign and trailing decimals
+ *                          e.g.  25  =  25.000000%     722,422,000  =  722422000.00
+ *   3) the same DATE     - different formats are fine, e.g.  15-Jun-26  =  6/15/2026
+ *
+ * Status per field: MATCH | MISMATCH | MISSING_IN_APP
+ */
+public final class PolicyComparator {
+
+    public static final String MATCH = "MATCH";
+    public static final String MISMATCH = "MISMATCH";
+    public static final String MISSING_IN_APP = "MISSING_IN_APP";
+
+    /**
+     * Slash dates such as 12/8/26 are ambiguous. false = month/day/year (12/8/26 = 8 Dec 2026),
+     * true = day/month/year (12/8/26 = 12 Aug 2026). Dates with a month name (15-Jun-26) are never ambiguous.
+     */
+    private static final boolean DAY_FIRST = false;
+
+    // number / money / percentage such as 1,250.00   $1250   25.000000%   (a plain "A1" is NOT a number)
+    private static final Pattern NUMBER =
+            Pattern.compile("^[$\u00A3\u20AC\u20B9]?\\s?-?\\d[\\d,]*(\\.\\d+)?\\s?%?$");
+
+    private static final List<DateTimeFormatter> DATE_FORMATS = buildDateFormats();
+
+    private PolicyComparator() {
+    }
+
+    /**
+     * @param excelData  row read from Excel (column name -> value)
+     * @param appData    details read from the desktop app (field name -> value); null/empty = policy not found
+     * @param keyColumn  column holding the policy reference, e.g. "PolicyReference" (not compared)
+     * @param ignoreCase true to ignore upper/lower case differences
+     */
+    public static Result compare(String policyRef, Map<String, String> excelData,
+                                 Map<String, String> appData, String keyColumn, boolean ignoreCase) {
+        Map<String, String> app = lowerCaseKeys(appData);
+        boolean policyNotFound = app.isEmpty();
+
+        List<FieldResult> fields = new ArrayList<>();
+        for (Map.Entry<String, String> entry : excelData.entrySet()) {
+            String field = entry.getKey();
+            if (field.equalsIgnoreCase(keyColumn)) {
+                continue;
+            }
+            String expected = entry.getValue() == null ? "" : entry.getValue();
+            String actual = app.get(field.toLowerCase());
+
+            String status;
+            if (actual == null) {
+                status = MISSING_IN_APP;
+                actual = policyNotFound ? "(policy not found in app)" : "(field not found in app)";
+            } else {
+                status = valuesEqual(expected, actual, ignoreCase) ? MATCH : MISMATCH;
+            }
+            fields.add(new FieldResult(field, expected, actual, status));
+        }
+        return new Result(policyRef, fields);
+    }
+
+    // ------------------------------------------------------------ comparison
+    static boolean valuesEqual(String expected, String actual, boolean ignoreCase) {
+        String e = normalise(expected);
+        String a = normalise(actual);
+
+        // 1) plain text
+        if (ignoreCase ? e.equalsIgnoreCase(a) : e.equals(a)) {
+            return true;
+        }
+        // 2) numbers, money, percentages
+        BigDecimal en = toNumber(e);
+        BigDecimal an = toNumber(a);
+        if (en != null && an != null) {
+            return en.compareTo(an) == 0;              // 25 equals 25.000000
+        }
+        // 3) dates in different formats
+        LocalDate ed = toDate(e);
+        LocalDate ad = toDate(a);
+        return ed != null && ad != null && ed.equals(ad);
+    }
+
+    private static String normalise(String value) {
+        return value == null ? "" : value.replaceAll("\\s+", " ").trim();
+    }
+
+    private static BigDecimal toNumber(String value) {
+        if (!NUMBER.matcher(value).matches()) {
+            return null;
+        }
+        return new BigDecimal(value.replaceAll("[$\u00A3\u20AC\u20B9,%\\s]", ""));
+    }
+
+    private static LocalDate toDate(String value) {
+        for (DateTimeFormatter format : DATE_FORMATS) {
+            try {
+                return LocalDate.parse(value, format);
+            } catch (DateTimeParseException ignored) {
+                // try the next format
+            }
+        }
+        return null;
+    }
+
+    private static List<DateTimeFormatter> buildDateFormats() {
+        List<String> patterns = new ArrayList<>(Arrays.asList(
+                "d-MMM-yyyy", "d-MMM-yy", "d MMM yyyy", "d MMM yy", "d/MMM/yyyy", "yyyy-MM-dd"));
+        if (DAY_FIRST) {
+            patterns.addAll(Arrays.asList("d/M/yyyy", "d/M/yy", "d.M.yyyy"));
+        } else {
+            patterns.addAll(Arrays.asList("M/d/yyyy", "M/d/yy"));
+        }
+        List<DateTimeFormatter> formats = new ArrayList<>();
+        for (String pattern : patterns) {
+            formats.add(new DateTimeFormatterBuilder()
+                    .parseCaseInsensitive()
+                    .appendPattern(pattern)
+                    .toFormatter(Locale.ENGLISH));
+        }
+        return formats;
+    }
+
+    private static Map<String, String> lowerCaseKeys(Map<String, String> source) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (source != null) {
+            for (Map.Entry<String, String> e : source.entrySet()) {
+                result.put(e.getKey().toLowerCase(), e.getValue());
+            }
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------- result
+    public static final class FieldResult {
+        public final String field;
+        public final String excelValue;
+        public final String appValue;
+        public final String status;
+
+        FieldResult(String field, String excelValue, String appValue, String status) {
+            this.field = field;
+            this.excelValue = excelValue;
+            this.appValue = appValue;
+            this.status = status;
+        }
+    }
+
+    public static final class Result {
+        private final String policyRef;
+        private final List<FieldResult> fields;
+
+        Result(String policyRef, List<FieldResult> fields) {
+            this.policyRef = policyRef;
+            this.fields = fields;
+        }
+
+        public String getPolicyRef() {
+            return policyRef;
+        }
+
+        public List<FieldResult> getFields() {
+            return fields;
+        }
+
+        public boolean isMatch() {
+            for (FieldResult f : fields) {
+                if (!MATCH.equals(f.status)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public List<FieldResult> getFailures() {
+            List<FieldResult> failures = new ArrayList<>();
+            for (FieldResult f : fields) {
+                if (!MATCH.equals(f.status)) {
+                    failures.add(f);
+                }
+            }
+            return failures;
+        }
+
+        public void print() {
+            System.out.println("==================================================");
+            System.out.println("Policy : " + policyRef + "   ->   " + (isMatch() ? "PASS" : "FAIL"));
+            for (FieldResult f : fields) {
+                System.out.println(String.format("  %-22s Excel: %-22s App: %-26s %s",
+                        f.field, f.excelValue, f.appValue, f.status));
+            }
+        }
+
+        /** Rows ready for ExcelUtil.writeRecords(...) to produce a comparison report sheet. */
+        public List<Map<String, String>> toRecords() {
+            List<Map<String, String>> records = new ArrayList<>();
+            for (FieldResult f : fields) {
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("PolicyReference", policyRef);
+                row.put("Field", f.field);
+                row.put("ExcelValue", f.excelValue);
+                row.put("AppValue", f.appValue);
+                row.put("Status", f.status);
+                records.add(row);
+            }
+            return records;
+        }
+    }
+}
+
+
+======================================================================================================================================================================================================================
+    
+
 // 1. Web page -> Excel (your web page object returns one Map per policy)
 List<Map<String, String>> webData = webPage.fetchPolicies();
 ExcelUtil.writeRecords(path, "WebData", webData);
