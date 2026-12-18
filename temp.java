@@ -1,3 +1,107 @@
+
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+import java.io.*;
+import java.util.*;
+
+public class ExcelUtils {
+
+    public static void writeData(
+            String filePath,
+            String sheetName,
+            HashMap<String, String> data) {
+
+        File file = new File(filePath);
+
+        // Create parent directories if required
+        File parent = file.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+
+        try (Workbook workbook = file.exists()
+                ? WorkbookFactory.create(file)
+                : new XSSFWorkbook()) {
+
+            // Step 1: Check if sheet exists
+            Sheet sheet = workbook.getSheet(sheetName);
+
+            if (sheet == null) {
+                sheet = workbook.createSheet(sheetName);
+            }
+
+            // Step 2: Get or create header row
+            Row headerRow = sheet.getRow(0);
+
+            if (headerRow == null) {
+                headerRow = sheet.createRow(0);
+            }
+
+            // Step 3: Map existing column names to indexes
+            Map<String, Integer> columnMap = new HashMap<>();
+
+            for (Cell cell : headerRow) {
+                String columnName = cell.getStringCellValue();
+                columnMap.put(columnName, cell.getColumnIndex());
+            }
+
+            // Step 4: Add missing columns dynamically
+            for (String columnName : data.keySet()) {
+
+                if (!columnMap.containsKey(columnName)) {
+
+                    int newColumnIndex = headerRow.getLastCellNum();
+
+                    if (newColumnIndex < 0) {
+                        newColumnIndex = 0;
+                    }
+
+                    Cell headerCell =
+                            headerRow.createCell(newColumnIndex);
+
+                    headerCell.setCellValue(columnName);
+
+                    columnMap.put(columnName, newColumnIndex);
+                }
+            }
+
+            // Step 5: Find next available row
+            int newRowIndex = sheet.getLastRowNum() + 1;
+
+            Row newRow = sheet.createRow(newRowIndex);
+
+            // Step 6: Write data based on column names
+            for (Map.Entry<String, String> entry
+                    : data.entrySet()) {
+
+                String columnName = entry.getKey();
+                String value = entry.getValue();
+
+                int columnIndex = columnMap.get(columnName);
+
+                Cell cell = newRow.createCell(columnIndex);
+
+                cell.setCellValue(value != null ? value : "");
+            }
+
+            // Step 7: Save workbook
+            try (FileOutputStream fos =
+                         new FileOutputStream(file)) {
+
+                workbook.write(fos);
+            }
+
+            System.out.println("Data successfully written to Excel!");
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+=================================================================================================================================================================================================================
+ 
 package com.workbench.utils;   // change to match your project
 
 import java.math.BigDecimal;
